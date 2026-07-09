@@ -64,6 +64,7 @@ pub enum ProviderKind {
     #[default]
     Anthropic,
     OpenaiCompat,
+    Gemini,
 }
 
 #[derive(Debug, Deserialize, Default)]
@@ -95,11 +96,16 @@ pub fn default_config_dir() -> PathBuf {
 }
 
 const CONFIG_TEMPLATE: &str = r#"[provider]
-kind = "anthropic"            # "anthropic" | "openai-compat"
+kind = "anthropic"            # "anthropic" | "openai-compat" | "gemini"
 model = "claude-sonnet-4-5"
 # base_url = "http://localhost:11434/v1"   # for openai-compat (Ollama, OpenRouter, ...)
-# api_key_env = "ANTHROPIC_API_KEY"        # env var holding the API key
+# api_key_env = "ANTHROPIC_API_KEY"        # env var holding the API key; "GEMINI_API_KEY" default for gemini
 # max_tokens = 8192
+
+# Example Gemini setup:
+# kind = "gemini"
+# model = "gemini-2.5-pro"
+# api_key_env = "GEMINI_API_KEY"
 
 # skill_dirs = ["/path/to/extra/skills"]
 # auto_approve = false

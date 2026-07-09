@@ -199,3 +199,65 @@ async fn openai_streaming_text_and_tool_calls() {
     assert_eq!(tool_msg["tool_call_id"], "call_1");
     assert!(tool_msg["content"].as_str().unwrap().contains("HELLO_FROM_SKILL"));
 }
+
+#[tokio::test]
+async fn gemini_streaming_text_and_function_calls() {
+    let turn1 = sse_body(&[
+        r#"{"candidates":[{"content":{"role":"model","parts":[{"functionCall":{"name":"read_skill","args":{"name":"greeting"}}}]},"finishReason":"STOP"}]}"#,
+    ]);
+    let turn2 = sse_body(&[
+        r#"{"candidates":[{"content":{"role":"model","parts":[{"text":"HELLO"}]}}]}"#,
+        r#"{"candidates":[{"content":{"role":"model","parts":[{"text":" WORLD"}]},"finishReason":"STOP"}]}"#,
+    ]);
+    let (base_url, server) = spawn_mock(vec![turn1, turn2]).await;
+
+    // SAFETY: test-only; single-threaded test runner
+    unsafe { std::env::set_var("RS_CLI_TEST_KEY", "test-key") };
+    let cfg = ProviderConfig {
+        kind: ProviderKind::Gemini,
+        model: "gemini-test".into(),
+        base_url: Some(base_url),
+        api_key_env: Some("RS_CLI_TEST_KEY".into()),
+        max_tokens: 1024,
+    };
+    let provider = build_provider(&cfg).unwrap();
+
+    let skill_dir = make_skill_dir();
+    let skills = SkillSet::load(&[PathBuf::from(skill_dir.path())], |_| {});
+    let mcp = McpManager::start(&McpConfig::default(), |_| {}).await.unwrap();
+    let mut agent = Agent::new(provider, mcp, skills, 400_000);
+
+    let mut text = String::new();
+    let mut tool_calls: Vec<String> = Vec::new();
+    let mut ui = |ev: AgentEvent| match ev {
+        AgentEvent::TextDelta(t) => text.push_str(t),
+        AgentEvent::ToolCallStart { name, .. } => tool_calls.push(name.to_string()),
+        _ => {}
+    };
+    let mut approve = |_: &str, _: &Value| true;
+
+    agent
+        .run_turn("greet me".into(), &mut ui, &mut approve)
+        .await
+        .unwrap();
+
+    assert_eq!(text, "HELLO WORLD");
+    assert_eq!(tool_calls, vec!["read_skill"]);
+
+    let requests = server.await.unwrap();
+    assert_eq!(requests.len(), 2);
+    let second: Value = serde_json::from_str(&requests[1]).unwrap();
+    let contents = second["contents"].as_array().unwrap();
+    let last = contents.last().unwrap();
+    assert_eq!(last["role"], "user");
+    let response = &last["parts"][0]["functionResponse"];
+    assert_eq!(response["name"], "read_skill");
+    assert!(response["response"]["content"]
+        .as_str()
+        .unwrap()
+        .contains("HELLO_FROM_SKILL"));
+    assert!(second["systemInstruction"]["parts"][0]["text"]
+        .as_str()
+        .unwrap()
+        .contains("greeting"));
+}

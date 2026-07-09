@@ -1,4 +1,5 @@
 pub mod anthropic;
+pub mod gemini;
 pub mod openai;
 mod sse;
 pub mod types;
@@ -26,6 +27,7 @@ pub fn build_provider(cfg: &ProviderConfig) -> Result<Box<dyn Provider>> {
     match cfg.kind {
         ProviderKind::Anthropic => Ok(Box::new(anthropic::AnthropicProvider::new(cfg)?)),
         ProviderKind::OpenaiCompat => Ok(Box::new(openai::OpenAiCompatProvider::new(cfg)?)),
+        ProviderKind::Gemini => Ok(Box::new(gemini::GeminiProvider::new(cfg)?)),
     }
 }
 

@@ -1,6 +1,6 @@
 # rs-cli
 
-以 Rust 寫成的 **MCP-powered agent CLI**：在終端機裡跟 LLM 對話，並透過 [Model Context Protocol (MCP)](https://modelcontextprotocol.io/) 呼叫外部工具。支援 Anthropic 原生 API 與 OpenAI-compatible 端點（Ollama、OpenRouter 等），內建 Skills 漸進式揭露機制，以及 REPL / one-shot 兩種執行模式。
+以 Rust 寫成的 **MCP-powered agent CLI**：在終端機裡跟 LLM 對話，並透過 [Model Context Protocol (MCP)](https://modelcontextprotocol.io/) 呼叫外部工具。支援 Anthropic 原生 API、Google Gemini 原生 API，以及 OpenAI-compatible 端點（Ollama、OpenRouter 等），內建 Skills 漸進式揭露機制，以及 REPL / one-shot 兩種執行模式。
 
 ---
 
@@ -10,7 +10,7 @@ rs-cli 把三件事串在一起：
 
 | 元件 | 職責 |
 |------|------|
-| **Provider** | 串流 LLM 回應（Anthropic SSE / OpenAI chat completions SSE） |
+| **Provider** | 串流 LLM 回應（Anthropic SSE / Gemini SSE / OpenAI chat completions SSE） |
 | **McpManager** | 啟動 MCP server、聚合工具清單、轉發 tool call |
 | **SkillSet** | 從 `SKILL.md` 載入技能目錄，透過內建 `read_skill` 工具按需讀取完整指令 |
 
@@ -108,11 +108,16 @@ rs-cli --yes "用 read_skill 讀取 deploy 技能，然後列出部署步驟"
 
 ```toml
 [provider]
-kind = "anthropic"            # "anthropic" | "openai-compat"
+kind = "anthropic"            # "anthropic" | "gemini" | "openai-compat"
 model = "claude-sonnet-4-5"
 # base_url = "http://localhost:11434/v1"   # openai-compat 用（Ollama、OpenRouter…）
 # api_key_env = "ANTHROPIC_API_KEY"        # 自訂 API key 環境變數名稱
 # max_tokens = 8192
+
+# Gemini 範例：
+# kind = "gemini"
+# model = "gemini-2.5-pro"
+# api_key_env = "GEMINI_API_KEY"
 
 # skill_dirs = ["/path/to/extra/skills"]   # 額外 skills 目錄（除 <config_dir>/skills 外）
 # auto_approve = false                      # REPL 下自動批准所有 tool call
@@ -123,8 +128,8 @@ model = "claude-sonnet-4-5"
 |------|------|--------|
 | `provider.kind` | Provider 實作 | `anthropic` |
 | `provider.model` | 模型 ID | `claude-sonnet-4-5` |
-| `provider.base_url` | API 基底 URL | Anthropic: `https://api.anthropic.com`；OpenAI-compat: `https://api.openai.com/v1` |
-| `provider.api_key_env` | 讀取 API key 的環境變數名 | Anthropic: `ANTHROPIC_API_KEY`；OpenAI-compat: `OPENAI_API_KEY` |
+| `provider.base_url` | API 基底 URL | Anthropic: `https://api.anthropic.com`；Gemini: `https://generativelanguage.googleapis.com/v1beta`；OpenAI-compat: `https://api.openai.com/v1` |
+| `provider.api_key_env` | 讀取 API key 的環境變數名 | Anthropic: `ANTHROPIC_API_KEY`；Gemini: `GEMINI_API_KEY`；OpenAI-compat: `OPENAI_API_KEY` |
 | `provider.max_tokens` | 單次回應 token 上限 | `8192` |
 | `skill_dirs` | 額外 skills 掃描路徑 | `[]` |
 | `auto_approve` | REPL 自動批准 tool | `false` |
@@ -204,6 +209,7 @@ description: Vercel 部署檢查清單與步驟
 | 變數 | 用途 |
 |------|------|
 | `ANTHROPIC_API_KEY` | Anthropic provider 預設 API key |
+| `GEMINI_API_KEY` | Gemini provider 預設 API key |
 | `OPENAI_API_KEY` | OpenAI-compat provider 預設 API key（本地 Ollama 等可留空） |
 | `NOTION_TOKEN` 等 | 依 `mcp.json` 各 server 的 `env` 區塊設定 |
 | 自訂 | 透過 `api_key_env` 指定任意環境變數名 |
@@ -230,6 +236,7 @@ rs-cli/
 │       ├── mod.rs        # Provider trait、build_provider
 │       ├── types.rs      # Message、ContentBlock、StreamEvent
 │       ├── anthropic.rs  # Anthropic Messages API SSE
+│       ├── gemini.rs     # Gemini generateContent API SSE
 │       ├── openai.rs     # OpenAI-compatible chat completions SSE
 │       └── sse.rs        # 共用 SSE parser
 └── tests/
@@ -296,12 +303,15 @@ pub trait Provider: Send + Sync {
 }
 ```
 
-兩個實作將 provider 專屬格式統一為內部 `Message` / `ContentBlock` 模型：
+三個實作將 provider 專屬格式統一為內部 `Message` / `ContentBlock` 模型：
 
 | 實作 | `kind` | 預設 `base_url` | API key 環境變數 |
 |------|--------|-----------------|------------------|
 | `AnthropicProvider` | `anthropic` | `https://api.anthropic.com` | `ANTHROPIC_API_KEY` |
+| `GeminiProvider` | `gemini` | `https://generativelanguage.googleapis.com/v1beta` | `GEMINI_API_KEY` |
 | `OpenAiCompatProvider` | `openai-compat` | `https://api.openai.com/v1` | `OPENAI_API_KEY`（可缺省） |
+
+Gemini 的 function call 沒有 id 概念（以 name 配對），provider 內部會為每個 call 合成一個 `call_N` id 以符合內部 `ToolUse`/`ToolResult` 模型，並在下一輪序列化請求時反查對應的 function name。Gemini 的 `finishReason` 即使在呼叫工具時通常仍回報 `STOP`，因此串流結束時只要偵測到任何 function call，就會強制把 `stop_reason` 覆寫為 `ToolUse`。
 
 ### McpManager 工具前綴
 
@@ -397,6 +407,7 @@ rs-cli/
 │       ├── mod.rs
 │       ├── types.rs
 │       ├── anthropic.rs
+│       ├── gemini.rs
 │       ├── openai.rs
 │       └── sse.rs
 └── tests/
